@@ -1,3 +1,9 @@
+"""
+pip install --upgrade transformers timm opencv-python pillow torch torchvision accelerate
+huggingface-cli login
+"""
+
+
 import cv2
 import timm
 import torch
