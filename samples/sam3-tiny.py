@@ -154,14 +154,14 @@ class SAM3DistillVideoDataset(Dataset):
         for frame_idx, t_mask in teacher_masks.items():
             pil_img = video_frames[frame_idx]
             
-            if t_mask.ndim == 3:
-                merged_mask = t_mask.max(dim=0, keepdim=True).unsqueeze(0)
-            elif t_mask.ndim == 4:
+            if t_mask.ndim == 3:  # (객체수, H, W) -> (배치=1, 채널(객체수)=1, H, W)
+                merged_mask = t_mask.max(dim=0, keepdim=True).unsqueeze(0)        # unsqueenze(0) 0번 인덱스에 1을 추가 (차원늘림) 
+            elif t_mask.ndim == 4:   # (1, 채널(객채수), H, W)
                 merged_mask = t_mask.max(dim=1, keepdim=True)
-            else:
+            else:   # (H, W) -> (1, 1, H, W)
                 merged_mask = t_mask.unsqueeze(0).unsqueeze(0)
 
-            resized_mask = F.interpolate(
+            resized_mask = F.interpolate(         # PyTorch 텐서 형태의 이미지나 마스크의 가로·세로 해상도(크기)를 원하는 규격으로 확대하거나 축소(리사이즈)해 주는 함수
                 merged_mask, size=(img_size, img_size), mode="bilinear", align_corners=False
             )
             self.samples.append((pil_img, resized_mask.squeeze(0)))
