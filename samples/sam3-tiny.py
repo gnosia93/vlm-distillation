@@ -187,6 +187,18 @@ class TinyViTStudentSegmenter(nn.Module):
         )
         last_channels = self.backbone.feature_info.channels()[-1]
 
+        """
+        feats = [
+        feats,  # [Stage 1] shape: (Batch,  64, 56, 56) -> 1/4 크기 (선, 모서리, 색깔)
+        feats,  # [Stage 2] shape: (Batch, 128, 28, 28) -> 1/8 크기 (무늬, 질감, 윤곽선)
+        feats,  # [Stage 3] shape: (Batch, 160, 14, 14) -> 1/16 크기 (눈·코·입, 바퀴 등 부품)
+        feats,  # [Stage 4] shape: (Batch, 320,  7,  7) -> 1/32 크기 ("여기에 사람이 있다"는 핵심 의미)       <--- channels()[-1]
+        ]
+        """
+
+
+
+        
         self.decoder = nn.Sequential(
             nn.ConvTranspose2d(last_channels, 128, kernel_size=4, stride=2, padding=1),
             nn.BatchNorm2d(128),
