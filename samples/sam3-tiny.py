@@ -198,8 +198,12 @@ class TinyViTStudentSegmenter(nn.Module):
         feats,  # [Stage 1] shape: (Batch,  64, 56, 56) -> 1/4 크기 (선, 모서리, 색깔)
         feats,  # [Stage 2] shape: (Batch, 128, 28, 28) -> 1/8 크기 (무늬, 질감, 윤곽선)
         feats,  # [Stage 3] shape: (Batch, 160, 14, 14) -> 1/16 크기 (눈·코·입, 바퀴 등 부품)
-        feats,  # [Stage 4] shape: (Batch, 320,  7,  7) -> 1/32 크기 ("여기에 사람이 있다"는 핵심 의미)       <--- channels()[-1]
+        feats,  # [Stage 4] shape: (Batch, 320,  7,  7) -> 1/32 크기 ("여기에 사람이 있다"는 핵심 의미)     
         ]
+
+        • self.backbone.feature_info.channels(): 백본 모델의 각 단계(Stage)별 채널 개수를 미리 적어둔 설계 명세서 리스트를 반환
+    	   • 결과 예시: [64, 128, 160, 320] (단순한 숫자 리스트) 
+        • [-1]: 그 숫자 리스트에서 맨 마지막 숫자(320) 하나만 꺼냄. <--- Stage 4 의 채널수 
         """
 
 
