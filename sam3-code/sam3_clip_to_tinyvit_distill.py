@@ -63,7 +63,9 @@ def clip_embedding_distillation_loss(
   # 2) 학생이 만든 물체 지문과 선생님(CLIP)의 정답 지문이 얼마나 일치하는지 코사인 유사도 계산
   # 완전히 일치하면 cosine_sim = 1.0 -> Loss = 0.0
   t_clip_embed = F.normalize(t_clip_embed, p=2, dim=1)
-  cosine_sim = (s_obj_embed * t_clip_embed).sum(dim=1)      # (Batch,)
+
+  # (A * B) / (|A| x |B|), 벡터 엔리먼트 곱 / 백터의 길이의 곱, 이미 부모는 normalized 되어서 1 이다.
+  cosine_sim = (s_obj_embed * t_clip_embed).sum(dim=1)      # (Batch,) 
   distill_loss = (1.0 - cosine_sim).mean()
 
   return distill_loss
