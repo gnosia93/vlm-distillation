@@ -67,7 +67,7 @@ def clip_embedding_distillation_loss(
   # 코사인 유사도 = (A · B) / (|A| x |B|)
   # 두 벡터가 이미 L2 정규화되어 분모(|A| x |B|)가 1이므로, 내적(엘리먼트 곱 후 합산)만 수행
   cosine_sim = (s_obj_embed * t_clip_embed).sum(dim=1)      # (Batch,) 
-  distill_loss = (1.0 - cosine_sim).mean()
+  distill_loss = (1.0 - cosine_sim).mean()                  # 이번 배치에 들어있는 이미지들의 오차 평균값
 
   return distill_loss
 
