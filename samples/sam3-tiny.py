@@ -307,3 +307,7 @@ if __name__ == "__main__":
         print(f"Epoch [{epoch+1:02d}/{EPOCHS:02d}] | Distillation Loss: {avg_loss:.4f}")
 
     # 4단계: 모든 환경 호환을 위해 CPU 텐서로 저장
+    save_path = "tinyvit_student_segmenter.pth"
+    student_cpu_state = {k: v.cpu() for k, v in student.state_dict().items()}
+    torch.save(student_cpu_state, save_path)
+    print(f"\n[3/3] 증류 학습 완료! 경량 학생 모델 저장 경로: {save_path}")
