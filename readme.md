@@ -54,6 +54,13 @@ teacher 모델로는 InternVL3-78B를, student 모델로는 같은 계열의 Int
 
 ### Video Segmentation Knowledge Distillation Example ###
 
+| 단계 | 기능 | 현재 코드 포함 여부 | 설명 |
+| :--- | :--- | :---: | :--- |
+| **1. 영역 분할 (Segmentation)** | "여기에 찾는 물체가 있다" | **O (완료)** | 픽셀 단위로 `1`과 `0` 마스크를 그려냄 |
+| **2. 이름 짓기 (Classification / Re-ID)** | "이건 누구/무엇이다" | **X (미포함)** | 여러 종류의 사물을 구분하거나(`사람`, `차`), 특정 인물(`철수`, `영희`)의 ID를 판별 |
+| **3. 추적하기 (Object Tracking)** | "아까 그 놈이 이쪽으로 움직였다" | **X (미포함)** | 프레임이 바뀌어도 `ID: 1번` 객체가 계속 같은 객체인지 연결 |
+
+
 * [비디오 세그멘테이션 지식 증류 예제 (SAM 3 → TinyViT)](https://github.com/gnosia93/vlm-distillation/blob/main/sam3-code/sam3_to_tinyvit_segmentation_distill.py)
 
 
