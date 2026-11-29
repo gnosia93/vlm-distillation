@@ -1,313 +1,256 @@
 """
-응답 기반 지식 증류(Response-based Knowledge Distillation), 오프라인 의사 라벨링(Offline Pseudo-Labeling)
+SAM + CLIP 듀얼 증류(Dual Distillation) 기반 오픈 보캐뷸러리 세그멘테이션 전체 파이프라인
 
-터미널 사전 설치:
-pip install --upgrade transformers timm opencv-python pillow torch torchvision accelerate
-hf auth login
+1. SAMCLIPStudent: TinyViT 백본 기반 경량 학생 모델 (마스크 추출 + 마스크별 CLIP 의미 임베딩 추출)
+2. dual_distillation_loss: SAM(경계선) + CLIP(의미) 동시 지식 증류 손실 함수
+3. TeacherDataGenerator: SAM 마스크를 이용해 CLIP 이미지 인코더로부터 물체별 정답 임베딩 추출 및 텍스트 인코딩
+4. train_one_step & 추론(Inference) 실행 예제
 """
 
-import os
-import platform
-
-# Mac MPS 미지원 연산 발생 시 자동으로 CPU 우회 처리
-os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-
-import gc
-import cv2
+import open_clip
 import timm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import Dataset, DataLoader
-from torchvision import transforms
-from PIL import Image
-from transformers import Sam3VideoModel, Sam3VideoProcessor
+
 
 # =========================================================
-# 1. 디바이스 자동 감지 (NVIDIA GPU / Mac mini M4 / CPU)
+# 1. SAM(경계선) + CLIP(의미) 듀얼 증류 Student 모델
 # =========================================================
-def setup_runtime():
-    torch.manual_seed(42)
+class SAMCLIPStudent(nn.Module):
 
-    # 1) NVIDIA GPU (Windows / Linux)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(42)
-        device = torch.device("cuda")
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-        config = {
-            "batch_size": 16 if vram_gb >= 12 else 8,
-            "frame_stride": 1 if vram_gb >= 12 else 2,
-            "max_frames": 500 if vram_gb >= 12 else 250,
-            "num_workers": 2 if platform.system() == "Linux" else 0,
-        }
-        print(f"✅ [NVIDIA GPU] {torch.cuda.get_device_name(0)} ({vram_gb:.1f}GB) | dtype={dtype}")
-
-    # 2) Mac (Mac mini M4 기준 최적화)
-    elif torch.backends.mps.is_available():
-        device = torch.device("mps")
-        dtype = torch.bfloat16  # M4 하드웨어 네이티브 bfloat16 사용
-        ram_gb = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)
-        config = {
-            "batch_size": 16 if ram_gb >= 24 else 8,
-            "frame_stride": 1 if ram_gb >= 24 else 2,
-            "max_frames": 400 if ram_gb >= 24 else 250,
-            "num_workers": 0,
-        }
-        print(f"✅ [Mac mini M4] Apple Silicon MPS ({ram_gb:.0f}GB RAM) | dtype={dtype}")
-
-    # 3) CPU 전용
-    else:
-        device = torch.device("cpu")
-        dtype = torch.float32
-        config = {
-            "batch_size": 4,
-            "frame_stride": 5,
-            "max_frames": 100,
-            "num_workers": 0,
-        }
-        print(f"⚠️ [CPU] GPU 가속 미지원 환경 | dtype={dtype}")
-
-    return device, dtype, config
-
-def clear_memory(device):
-    gc.collect()
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-    elif device.type == "mps":
-        torch.mps.empty_cache()
-
-DEVICE, MODEL_DTYPE, CFG = setup_runtime()
-
-# =========================================================
-# 2. [Teacher 단계] Hugging Face SAM 3로 영상에서 정답 마스크 추출
-# =========================================================
-def extract_sam3_teacher_targets(video_path, text_prompt="person", frame_stride=1, max_frames=300):
-    print(f"\n[1/3] Hugging Face SAM 3(Teacher) 로드 및 '{video_path}' 분석 시작...")
-    
-    model_id = "facebook/sam3"
-    processor = Sam3VideoProcessor.from_pretrained(model_id)
-    teacher_model = Sam3VideoModel.from_pretrained(
-        model_id, torch_dtype=MODEL_DTYPE
-    ).to(DEVICE)
-    teacher_model.eval()
-
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        raise FileNotFoundError(f"영상 파일을 열 수 없습니다: {video_path}")
-        
-    video_frames = []
-    idx = 0
-    while cap.isOpened():
-        ret, frame = cap.read()
-        if not ret:
-            break
-        if idx % frame_stride == 0:
-            video_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
-            if len(video_frames) >= max_frames:
-                print(f"⚠️ 메모리 보호를 위해 최대 {max_frames}프레임까지만 로드합니다.")
-                break
-        idx += 1
-    cap.release()
-    print(f"총 {len(video_frames)} 프레임 로드 완료 (stride={frame_stride}).")
-
-    inference_session = processor.init_video_session(
-        video=video_frames,
-        inference_device=DEVICE,
-        dtype=MODEL_DTYPE,
+  def __init__(
+      self,
+      num_queries=20,
+      embed_dim=512,
+      backbone_name="tiny_vit_5m_224.dist_in22k_ft_in1k",
+  ):
+    """
+    Args:
+      num_queries: 한 이미지에서 최대 몇 개의 물체(세그먼트)를 찾을지 설정
+      embed_dim: Teacher(CLIP)의 임베딩 차원 수 (ViT-B-32 기준 512)
+      backbone_name: timm 경량 백본 모델명
+    """
+    super().__init__()
+    self.backbone = timm.create_model(
+        backbone_name, pretrained=True, features_only=True
     )
-    inference_session = processor.add_text_prompt(
-        inference_session=inference_session,
-        text=text_prompt,
+    last_ch = self.backbone.feature_info.channels()[-1]
+
+    # [공간 복원 디코더] 채널 병목을 방지하고 해상도를 점진적으로 복원
+    self.pixel_decoder = nn.Sequential(
+        nn.Conv2d(last_ch, 256, kernel_size=3, padding=1),
+        nn.BatchNorm2d(256),
+        nn.ReLU(inplace=True),
+        nn.Upsample(scale_factor=4, mode="bilinear", align_corners=False),
+        nn.Conv2d(256, 128, kernel_size=3, padding=1),
+        nn.BatchNorm2d(128),
+        nn.ReLU(inplace=True),
     )
 
-    teacher_masks = {}
-    with torch.no_grad():
-        for model_outputs in teacher_model.propagate_in_video_iterator(
-            inference_session=inference_session
-        ):
-            processed_outputs = processor.postprocess_outputs(
-                inference_session, model_outputs
-            )
-            frame_idx = model_outputs.frame_idx
-            masks = processed_outputs["masks"]
-            if masks is not None and len(masks) > 0:
-                teacher_masks[frame_idx] = masks.detach().float().cpu()
+    # [Head A: SAM 제자] 물체별 마스크(영역) 예측기 -> (Batch, num_queries, H, W)
+    self.mask_head = nn.Conv2d(128, num_queries, kernel_size=1)
 
-    del teacher_model, processor, inference_session
-    clear_memory(DEVICE)
-    print(f"총 {len(teacher_masks)}개 프레임의 SAM 3 마스크 추출 완료.")
-    return video_frames, teacher_masks
+    # [Head B: CLIP 제자] 픽셀별 의미 특징 추출기 -> (Batch, 512, H, W)
+    self.clip_head = nn.Conv2d(128, embed_dim, kernel_size=1)
 
-# =========================================================
-# 3. [Dataset 단계] 영상 프레임 + SAM 3 추출 마스크 결합
-# =========================================================
-class SAM3DistillVideoDataset(Dataset):
-    def __init__(self, video_frames, teacher_masks, img_size=224):
-        self.samples = []
-        self.transform = transforms.Compose([
-            transforms.Resize((img_size, img_size)),   # PIL.Image의 가로·세로 크기를 (img_size, img_size)로 맞춥니다. (아직 PIL.Image 상태)
-            transforms.ToTensor(),                # PIL.Image의 (높이, 너비, 채널=3) 순서를 PyTorch 규격인 (3, img_size, img_size) 텐서로
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])   # 텐서의 모양 (3, img_size, img_size)는 그대로 유지한 채, 각 채널(R, G, B)의 숫자 분포만 평균 0, 표준편차 1 근처로 맞춰
-        ])
+  def forward(self, x):
+    feats = self.backbone(x)
+    decoded = self.pixel_decoder(feats[-1])
+    # 원본 입력 이미지 해상도(H, W)와 정확히 일치시킴
+    decoded = F.interpolate(
+        decoded, size=x.shape[2:], mode="bilinear", align_corners=False
+    )
 
-        for frame_idx, t_mask in teacher_masks.items():
-            pil_img = video_frames[frame_idx]
-            
-            if t_mask.ndim == 3:  # (객체수, H, W) -> (배치=1, 채널(객체수)=1, H, W)
-                merged_mask = t_mask.max(dim=0, keepdim=True).unsqueeze(0)        # unsqueenze(0) 0번 인덱스에 1을 추가 (차원늘림) 
-            elif t_mask.ndim == 4:   # (1, 채널(객채수), H, W)
-                merged_mask = t_mask.max(dim=1, keepdim=True)
-            else:   # (H, W) -> (1, 1, H, W)
-                merged_mask = t_mask.unsqueeze(0).unsqueeze(0)
+    # 1) 세그먼트 결과 (Logits): shape (Batch, N, H, W)
+    pred_masks = self.mask_head(decoded)
 
-            resized_mask = F.interpolate(         # PyTorch 텐서 형태의 이미지나 마스크의 가로·세로 해상도(크기)를 원하는 규격으로 확대하거나 축소(리사이즈)해 주는 함수
-                merged_mask, size=(img_size, img_size), mode="bilinear", align_corners=False
-            )
-            self.samples.append((pil_img, resized_mask.squeeze(0)))
+    # 2) 픽셀 의미 특징 (깊이 방향 L2 정규화): shape (Batch, 512, H, W)
+    pixel_embeds = F.normalize(self.clip_head(decoded), p=2, dim=1)
 
-    def __len__(self):
-        return len(self.samples)
+    # 3) 예측된 마스크 영역별로 픽셀 의미 특징을 뭉쳐서 '마스크별 대표 지문' 추출
+    prob_masks = torch.sigmoid(pred_masks)                        # (Batch, N, H, W)
+    mask_areas = prob_masks.sum(dim=(2, 3), keepdim=True) + 1e-6  # (Batch, N, 1, 1)
 
-    def __getitem__(self, idx):
-        pil_img, t_mask = self.samples[idx]
-        img_tensor = self.transform(pil_img)
-        return img_tensor, t_mask
+    # 각 마스크(N)에 해당하는 CLIP 임베딩(512) 가중 평균 -> shape: (Batch, N, 512)
+    obj_embeds = (
+        torch.einsum("bnhw,bchw->bnc", prob_masks, pixel_embeds)
+        / mask_areas.squeeze(-1)
+    )
+    # 평균 연산 후 줄어든 벡터 길이를 다시 1로 정규화
+    obj_embeds = F.normalize(obj_embeds, p=2, dim=-1)
+
+    return pred_masks, obj_embeds
+
 
 # =========================================================
-# 4. [Student 모델] TinyViT 백본 기반 경량 세그멘테이션 모델
+# 2. 듀얼 증류 손실 함수 (SAM Loss + CLIP Loss)
 # =========================================================
+def dual_distillation_loss(
+    s_masks, s_obj_embeds, t_sam_masks, t_clip_embeds
+):
+  """
+  Args:
+    s_masks: Student 예측 마스크 (Batch, N, H, W)
+    s_obj_embeds: Student 예측 물체별 지문 (Batch, N, 512)
+    t_sam_masks: SAM 선생님이 뽑은 정답 마스크 (Batch, N, H, W)
+    t_clip_embeds: CLIP 선생님이 뽑은 물체별 정답 지문 (Batch, N, 512)
+  """
+  # 1) SAM 증류 손실 (경계선/세그먼트 모방 학습)
+  sam_loss = F.binary_cross_entropy_with_logits(s_masks, t_sam_masks)
 
-"""
-경량 비전 트랜스포머(TinyViT-5M)를 인코더(특징 추출기)로 삼아 이미지를 1/32 크기로 압축해 핵심 의미를 파악한 뒤, 
-5단계의 업샘플링(ConvTranspose2d) 디코더를 통해 다시 원래 이미지 크기의 1채널 마스크로 복원해 내는 초경량 세그멘테이션(Student) 모델
-"""
+  # 2) CLIP 증류 손실 (물체별 이름표 의미 모방 학습)
+  t_clip_embeds = F.normalize(t_clip_embeds, p=2, dim=-1)
 
-class TinyViTStudentSegmenter(nn.Module):
-    def __init__(self, backbone_name="tiny_vit_5m_224.dist_in22k_ft_in1k"):
-        super().__init__()
-        self.backbone = timm.create_model(
-            backbone_name,
-            pretrained=True,
-            features_only=True
+  # 코사인 유사도 = (A · B) / (|A| x |B|)
+  # 두 벡터가 이미 L2 정규화되어 분모(|A| x |B|)가 1이므로, 내적(엘리먼트 곱 후 합산)만 수행
+  cosine_sim = (s_obj_embeds * t_clip_embed_safe(t_clip_embeds)).sum(dim=-1)  # (Batch, N)
+  clip_loss = (1.0 - cosine_sim).mean()                                      # 스칼라 (배치 전체 오차 평균)
+
+  return sam_loss + clip_loss
+
+
+def t_clip_embed_safe(t_clip_embeds):
+  """빈 마스크(영벡터)에 대한 정규화 안전 처리"""
+  return F.normalize(t_clip_embeds, p=2, dim=-1)
+
+
+# =========================================================
+# 3. 선생님(SAM + CLIP)으로부터 증류용 정답 데이터 생성기
+# =========================================================
+class TeacherDataGenerator:
+
+  def __init__(self, device="cuda"):
+    self.device = device
+    # CLIP 선생님 로드 (이미지 인코더 + 텍스트 인코더)
+    self.clip_model, _, _ = open_clip.create_model_and_transforms(
+        "ViT-B-32", pretrained="laion2b_s34b_b79k", device=device
+    )
+    self.clip_model.eval()
+    self.tokenizer = open_clip.get_tokenizer("ViT-B-32")
+
+    # CLIP 표준 정규화 상수
+    self.register_clip_norm()
+
+  def register_clip_norm(self):
+    self.clip_mean = torch.tensor(
+        [0.48145466, 0.4578275, 0.40821073], device=self.device
+    ).view(1, 3, 1, 1)
+    self.clip_std = torch.tensor(
+        [0.26862954, 0.26130258, 0.27577711], device=self.device
+    ).view(1, 3, 1, 1)
+
+  @torch.no_grad()
+  def extract_teacher_targets(self, raw_images, sam_masks):
+    """
+    SAM 마스크로 물체를 오려낸 뒤 CLIP 이미지 인코더로 물체별 정답 512차원 지문 추출
+    Args:
+      raw_images: 원본 이미지 텐서 (Batch, 3, H, W), 값 범위 [0, 1]
+      sam_masks: SAM 선생님이 추출한 이진 마스크 (Batch, N, H, W)
+    Returns:
+      t_clip_embeds: (Batch, N, 512)
+    """
+    B, N, H, W = sam_masks.shape
+    t_clip_embeds = torch.zeros((B, N, 512), device=self.device)
+
+    for b in range(B):
+      for n in range(N):
+        mask = sam_masks[b, n]  # (H, W)
+        if mask.sum() < 10:     # 빈 마스크(패딩)는 건너뜀
+          continue
+
+        # 1) 배경을 지우고 물체 영역만 남김 (마스킹)
+        masked_img = raw_images[b] * mask.unsqueeze(0)  # (3, H, W)
+
+        # 2) 물체가 있는 바운딩 박스 영역만 타이트하게 잘라냄(Crop)
+        y_idx, x_idx = torch.where(mask > 0.5)
+        y1, y2 = y_idx.min(), y_idx.max() + 1
+        x1, x2 = x_idx.min(), x_idx.max() + 1
+        cropped_obj = masked_img[:, y1:y2, x1:x2]
+
+        # 3) CLIP 입력 크기(224x224)로 리사이즈 및 정규화 후 CLIP 이미지 인코더 통과
+        clip_input = F.interpolate(
+            cropped_obj.unsqueeze(0),
+            size=(224, 224),
+            mode="bilinear",
+            align_corners=False,
         )
-        last_channels = self.backbone.feature_info.channels()[-1]
+        clip_input = (clip_input - self.clip_mean) / self.clip_std
+        feat = self.clip_model.encode_image(clip_input)  # (1, 512)
+        t_clip_embeds[b, n] = F.normalize(feat.squeeze(0), dim=-1)
 
-        """
-        feats = [
-        feats,  # [Stage 1] shape: (Batch,  64, 56, 56) -> 1/4 크기 (선, 모서리, 색깔)
-        feats,  # [Stage 2] shape: (Batch, 128, 28, 28) -> 1/8 크기 (무늬, 질감, 윤곽선)
-        feats,  # [Stage 3] shape: (Batch, 160, 14, 14) -> 1/16 크기 (눈·코·입, 바퀴 등 부품)
-        feats,  # [Stage 4] shape: (Batch, 320,  7,  7) -> 1/32 크기 ("여기에 사람이 있다"는 핵심 의미)     
-        ]
+    return t_clip_embeds
 
-        • self.backbone.feature_info.channels(): 백본 모델의 각 단계(Stage)별 채널 개수를 미리 적어둔 설계 명세서 리스트를 반환
-    	   • 결과 예시: [64, 128, 160, 320] (단순한 숫자 리스트) 
-        • [-1]: 그 숫자 리스트에서 맨 마지막 숫자(320) 하나만 꺼냄. <--- Stage 4 의 채널수 
-        """
+  @torch.no_grad()
+  def encode_text_labels(self, label_names):
+    """추론 시 사용할 텍스트 라벨들을 512차원 지문으로 변환"""
+    tokens = self.tokenizer(label_names).to(self.device)
+    text_embeds = self.clip_model.encode_text(tokens)
+    return F.normalize(text_embeds, dim=-1)
 
-
-
-        
-        self.decoder = nn.Sequential(
-            nn.ConvTranspose2d(last_channels, 128, kernel_size=4, stride=2, padding=1),
-            nn.BatchNorm2d(128),
-            nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(128, 64, kernel_size=4, stride=2, padding=1),
-            nn.BatchNorm2d(64),
-            nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(64, 32, kernel_size=4, stride=2, padding=1),
-            nn.BatchNorm2d(32),
-            nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(32, 16, kernel_size=4, stride=2, padding=1),
-            nn.BatchNorm2d(16),
-            nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(16, 1, kernel_size=4, stride=2, padding=1)
-        )
-
-    def forward(self, x):
-        feats = self.backbone(x)
-        last_feat = feats[-1]
-        mask_logits = self.decoder(last_feat)
-        return mask_logits, last_feat
 
 # =========================================================
-# 5. 증류 손실 함수 (BCE + Dice Loss 결합)
+# 4. 실제 학습(Training) 1스텝 함수
 # =========================================================
-"""
-• BCE Loss: 224 × 224개의 모든 픽셀 칸을 하나씩 돌아다니며, 각 점(픽셀)이 틀릴 때마다 개별적으로 벌점을 매겨 평균을 내는 방식
-• Dice Loss: 개별 점의 억울함은 따지지 않고, 정답 도형과 예측 도형 전체를 겹쳐놓고 "전체 모양이 몇 퍼센트나 어긋났는가"로 덩어리째 벌점을 매기는 방식
-"""
+def train_one_step(student, teacher_gen, optimizer, images, sam_masks):
+  student.train()
+  optimizer.zero_grad()
 
-def mask_distillation_loss(s_logits, t_binary_mask):
-    bce = F.binary_cross_entropy_with_logits(s_logits, t_binary_mask)
+  # 1) 선생님(CLIP)이 SAM 마스크 영역별 정답 512차원 지문 생성
+  t_clip_embeds = teacher_gen.extract_teacher_targets(images, sam_masks)
 
-    s_probs = torch.sigmoid(s_logits)
-    intersection = (s_probs * t_binary_mask).sum(dim=(1, 2, 3))
-    union = s_probs.sum(dim=(1, 2, 3)) + t_binary_mask.sum(dim=(1, 2, 3)) + 1e-6
-    dice = 1.0 - (2.0 * intersection / union).mean()
+  # 2) 학생(Student) 모델 예측
+  s_masks, s_obj_embeds = student(images)
 
-    return bce + dice
+  # 3) 듀얼 증류 오차 계산 및 역전파 학습
+  loss = dual_distillation_loss(s_masks, s_obj_embeds, sam_masks, t_clip_embeds)
+  loss.backward()
+  optimizer.step()
+
+  return loss.item()
+
 
 # =========================================================
-# 6. 메인 실행 파이프라인 (추출 -> 학습 -> 모델 저장)
+# 5. 전체 파이프라인 실행 예제 (학습 + 단독 추론)
 # =========================================================
 if __name__ == "__main__":
-    VIDEO_PATH = "sample_video.mp4"
-    TARGET_PROMPT = "person"
-    IMG_SIZE = 224
-    EPOCHS = 10
+  DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+  NUM_QUERIES = 10
 
-    # 1단계: Hugging Face SAM 3로 정답 마스크 추출
-    video_frames, teacher_masks = extract_sam3_teacher_targets(
-        VIDEO_PATH,
-        text_prompt=TARGET_PROMPT,
-        frame_stride=CFG["frame_stride"],
-        max_frames=CFG["max_frames"]
-    )
+  # 모델 및 선생님 초기화
+  student = SAMCLIPStudent(num_queries=NUM_QUERIES, embed_dim=512).to(DEVICE)
+  teacher_gen = TeacherDataGenerator(device=DEVICE)
+  optimizer = torch.optim.AdamW(student.parameters(), lr=1e-4)
 
-    if len(teacher_masks) == 0:
-        raise ValueError(f"영상에서 '{TARGET_PROMPT}' 객체를 찾지 못했습니다.")
+  # --- [A] 학습 시뮬레이션 (더미 데이터) ---
+  dummy_images = torch.rand(2, 3, 224, 224, device=DEVICE)  # [0, 1] 범위 이미지 2장
+  dummy_sam_masks = (
+      torch.rand(2, NUM_QUERIES, 224, 224, device=DEVICE) > 0.8
+  ).float()
 
-    # 2단계: 데이터로더 구성
-    dataset = SAM3DistillVideoDataset(video_frames, teacher_masks, img_size=IMG_SIZE)
-    train_loader = DataLoader(
-        dataset,
-        batch_size=CFG["batch_size"],
-        shuffle=True,
-        num_workers=CFG["num_workers"],
-        pin_memory=(DEVICE.type == "cuda")
-    )
+  loss_val = train_one_step(
+      student, teacher_gen, optimizer, dummy_images, dummy_sam_masks
+  )
+  print(f"[학습 완료] 1 Step Dual Distillation Loss: {loss_val:.4f}")
 
-    # 3단계: TinyViT Student 모델 초기화 및 학습
-    print(f"\n[2/3] TinyViT 경량 학생 모델 증류 학습 시작 (Device: {DEVICE}, Batch: {CFG['batch_size']})...")
-    student = TinyViTStudentSegmenter(
-        backbone_name="tiny_vit_5m_224.dist_in22k_ft_in1k"
-    ).to(DEVICE)
-    optimizer = torch.optim.AdamW(student.parameters(), lr=3e-4, weight_decay=1e-4)
+  # --- [B] 추론 시점 (SAM, CLIP 이미지 인코더 없이 Student 단독 실행!) ---
+  student.eval()
+  candidate_labels = ["background", "person", "car", "kickboard"]
+  # 텍스트 후보군만 사전에 1회 인코딩하여 저장
+  text_embeds = teacher_gen.encode_text_labels(candidate_labels)  # (4, 512)
 
-    for epoch in range(EPOCHS):
-        student.train()
-        total_loss = 0.0
+  test_img = torch.rand(1, 3, 224, 224, device=DEVICE)
+  with torch.no_grad():
+    # Student가 세그먼트 마스크(10개)와 각 마스크의 지문(10개)을 동시에 추출
+    pred_masks, obj_embeds = student(test_img)
 
-        for imgs, t_masks in train_loader:
-            imgs = imgs.to(DEVICE)
-            t_binary = (t_masks.to(DEVICE) > 0.5).float()
+    # 1단계(세그먼트): 0.5 이상인 영역을 이진 마스크로 확정 -> (1, 10, 224, 224)
+    binary_segments = (torch.sigmoid(pred_masks) > 0.5).float()
 
-            s_logits, _ = student(imgs)
-            loss = mask_distillation_loss(s_logits, t_binary)
+    # 2단계(라벨링): 10개 마스크의 지문(1, 10, 512)과 텍스트 지문(4, 512) 내적 -> (1, 10, 4)
+    logits = torch.einsum("bnc,kc->bnk", obj_embeds, text_embeds)
+    pred_label_ids = logits.argmax(dim=-1).squeeze(0)  # (10,)
 
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-
-            total_loss += loss.item()
-
-        avg_loss = total_loss / len(train_loader)
-        print(f"Epoch [{epoch+1:02d}/{EPOCHS:02d}] | Distillation Loss: {avg_loss:.4f}")
-
-    # 4단계: 모든 환경 호환을 위해 CPU 텐서로 저장
-    save_path = "tinyvit_student_segmenter.pth"
-    student_cpu_state = {k: v.cpu() for k, v in student.state_dict().items()}
-    torch.save(student_cpu_state, save_path)
-    print(f"\n[3/3] 증류 학습 완료! 경량 학생 모델 저장 경로: {save_path}")
+  print(f"[추론 완료] 추출된 세그먼트 마스크 shape: {binary_segments.shape}")
+  for idx, label_id in enumerate(pred_label_ids):
+    print(f" - 세그먼트 #{idx}: {candidate_labels[label_id.item()]}")
