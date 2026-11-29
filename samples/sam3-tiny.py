@@ -146,9 +146,9 @@ class SAM3DistillVideoDataset(Dataset):
     def __init__(self, video_frames, teacher_masks, img_size=224):
         self.samples = []
         self.transform = transforms.Compose([
-            transforms.Resize((img_size, img_size)),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+            transforms.Resize((img_size, img_size)),   # PIL.Image의 가로·세로 크기를 (img_size, img_size)로 맞춥니다. (아직 PIL.Image 상태)
+            transforms.ToTensor(),                # PIL.Image의 (높이, 너비, 채널=3) 순서를 PyTorch 규격인 (3, img_size, img_size) 텐서로
+            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])   # 텐서의 모양 (3, img_size, img_size)는 그대로 유지한 채, 각 채널(R, G, B)의 숫자 분포만 평균 0, 표준편차 1 근처로 맞춰
         ])
 
         for frame_idx, t_mask in teacher_masks.items():
