@@ -1,4 +1,6 @@
 """
+응답 기반 지식 증류(Response-based Knowledge Distillation), 오프라인 의사 라벨링(Offline Pseudo-Labeling)
+
 터미널 사전 설치:
 pip install --upgrade transformers timm opencv-python pillow torch torchvision accelerate
 hf auth login
