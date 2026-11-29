@@ -57,7 +57,7 @@ def clip_embedding_distillation_loss(
     """
   # 1) 물체 영역(t_binary_mask == 1)에 해당하는 학생의 픽셀 벡터들만 평균 내어 추출
   mask_area = t_binary_mask.sum(dim=(2, 3)) + 1e-6  # (Batch, 1)
-  s_obj_embed = (s_pixel_embeds * t_binary_mask).sum(dim=(2, 3)) / mask_area
+  s_obj_embed = (s_pixel_embeds * t_binary_mask).sum(dim=(2, 3)) / mask_area   # (Batch, 512)
   s_obj_embed = F.normalize(s_obj_embed, p=2, dim=1)  # (Batch, 512)
 
   # 2) 학생이 만든 물체 지문과 선생님(CLIP)의 정답 지문이 얼마나 일치하는지 코사인 유사도 계산
