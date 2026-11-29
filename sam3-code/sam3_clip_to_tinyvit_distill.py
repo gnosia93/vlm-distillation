@@ -64,7 +64,8 @@ def clip_embedding_distillation_loss(
   # 완전히 일치하면 cosine_sim = 1.0 -> Loss = 0.0
   t_clip_embed = F.normalize(t_clip_embed, p=2, dim=1)
 
-  # (A * B) / (|A| x |B|), 벡터 엔리먼트 곱 / 백터의 길이의 곱, 이미 부모는 normalized 되어서 1 이다.
+  # 코사인 유사도 = (A · B) / (|A| x |B|)
+  # 두 벡터가 이미 L2 정규화되어 분모(|A| x |B|)가 1이므로, 내적(엘리먼트 곱 후 합산)만 수행
   cosine_sim = (s_obj_embed * t_clip_embed).sum(dim=1)      # (Batch,) 
   distill_loss = (1.0 - cosine_sim).mean()
 
