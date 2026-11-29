@@ -54,7 +54,7 @@ teacher 모델로는 InternVL3-78B를, student 모델로는 같은 계열의 Int
 
 ### Video Segmentation Knowledge Distillation Example ###
 
-* [비디오 세그멘테이션 지식 증류 예제 (SAM 3 → TinyViT)]
+* [비디오 세그멘테이션 지식 증류 예제 (SAM 3 → TinyViT)](https://github.com/gnosia93/vlm-distillation/blob/main/sam3-code/sam3_to_tinyvit_segmentation_distill.py)
 
 
 
