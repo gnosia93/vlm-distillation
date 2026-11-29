@@ -177,6 +177,12 @@ class SAM3DistillVideoDataset(Dataset):
 # =========================================================
 # 4. [Student 모델] TinyViT 백본 기반 경량 세그멘테이션 모델
 # =========================================================
+
+"""
+경량 비전 트랜스포머(TinyViT-5M)를 인코더(특징 추출기)로 삼아 이미지를 1/32 크기로 압축해 핵심 의미를 파악한 뒤, 
+5단계의 업샘플링(ConvTranspose2d) 디코더를 통해 다시 원래 이미지 크기의 1채널 마스크로 복원해 내는 초경량 세그멘테이션(Student) 모델
+"""
+
 class TinyViTStudentSegmenter(nn.Module):
     def __init__(self, backbone_name="tiny_vit_5m_224.dist_in22k_ft_in1k"):
         super().__init__()
