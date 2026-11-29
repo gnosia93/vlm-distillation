@@ -234,6 +234,11 @@ class TinyViTStudentSegmenter(nn.Module):
 # =========================================================
 # 5. 증류 손실 함수 (BCE + Dice Loss 결합)
 # =========================================================
+"""
+• BCE Loss: 224 × 224개의 모든 픽셀 칸을 하나씩 돌아다니며, 각 점(픽셀)이 틀릴 때마다 개별적으로 벌점을 매겨 평균을 내는 방식
+• Dice Loss: 개별 점의 억울함은 따지지 않고, 정답 도형과 예측 도형 전체를 겹쳐놓고 "전체 모양이 몇 퍼센트나 어긋났는가"로 덩어리째 벌점을 매기는 방식
+"""
+
 def mask_distillation_loss(s_logits, t_binary_mask):
     bce = F.binary_cross_entropy_with_logits(s_logits, t_binary_mask)
 
