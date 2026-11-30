@@ -73,6 +73,8 @@ teacher 모델로는 InternVL3-78B를, student 모델로는 같은 계열의 Int
 * [1. 리소스 정리](https://github.com/gnosia93/vlm-on-eks/blob/main/ec2/8-delete-resource.md)
 
 ## Appendix ##
+
+* [EfficientSAM3](https://arxiv.org/abs/2511.15833)
 * [YOLO26 vs RF-DETR: Which Model Should You Use in 2026?](https://www.youtube.com/watch?v=MgbP5szEBDo)
 * [Real-Time Industrial Inspection with SAM 3](https://www.youtube.com/watch?v=E6AIt3mtniI)
 * [PyTorch DDP 통신 토폴로지 및 멀티 노드 네트워크 최적화](https://github.com/gnosia93/vlm-distillation/blob/main/appendix/ddp-communication-topology.md)
