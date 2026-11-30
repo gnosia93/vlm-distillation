@@ -63,9 +63,9 @@ teacher 모델로는 InternVL3-78B를, student 모델로는 같은 계열의 Int
 | **3. 추적하기 (Object Tracking)** | "아까 그 놈이 이쪽으로 움직였다" | **X (미포함)** | 프레임이 바뀌어도 `ID: 1번` 객체가 계속 같은 객체인지 연결 |
 
 
-* [1. 비디오 세그멘테이션 지식 증류 예제 (SAM 3 → TinyViT)](https://github.com/gnosia93/vlm-distillation/blob/main/sam3-code/sam3_to_tinyvit_segmentation_distill.py)
 
-* [2. 이름 짓기](https://github.com/gnosia93/vlm-distillation/blob/main/sam3-code/sam3_clip_to_tinyvit_distill.py)
+....
+
 
 
 ### ■ _Wrap Up_ ###
