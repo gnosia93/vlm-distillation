@@ -73,7 +73,7 @@ teacher 모델로는 InternVL3-78B를, student 모델로는 같은 계열의 Int
 * [1. 리소스 정리](https://github.com/gnosia93/vlm-on-eks/blob/main/ec2/8-delete-resource.md)
 
 ## Appendix ##
-* [Build a Real-Time Defect Detection System (Industrial AI Vision)](https://www.youtube.com/watch?v=Um5ADSZ2Q0Y)
+* [YOLO26 vs RF-DETR: Which Model Should You Use in 2026?](https://www.youtube.com/watch?v=MgbP5szEBDo)
 * [Real-Time Industrial Inspection with SAM 3](https://www.youtube.com/watch?v=E6AIt3mtniI)
 * [PyTorch DDP 통신 토폴로지 및 멀티 노드 네트워크 최적화](https://github.com/gnosia93/vlm-distillation/blob/main/appendix/ddp-communication-topology.md)
 * [PyTorch를 사용하여 처음부터 VLM(비전 언어 모델)을 구현하고 학습시키기](https://www.youtube.com/watch?v=lY8vmKrFVew)
